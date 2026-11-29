@@ -612,6 +612,67 @@ describe('runSync against the real server, store and crypto', () => {
     expect(Math.abs(statSync(join(dir, 'agent-note.md')).mtimeMs - remoteAt)).toBeLessThan(5)
   })
 
+  test('downloads only selected markdown from a mixed-passphrase namespace', async () => {
+    const ns = 'user:sync-selected-only'
+    const client = await realClient()
+    const foreign = new OpenRecallClient({
+      url: LOCAL_ORIGIN,
+      passphrase: 'another test passphrase',
+      fetch: await localFetch(resolve(process.env.DATA_DIR!)),
+    })
+    await foreign.push(ns, { prefs: 'not a sync entry' })
+    await client.push(ns, { 'note.md': 'readable' })
+    const dir = tempDir()
+    const result = await runSync(dir, client, { namespace: ns })
+    expect(result.downloaded.map(row => row.key)).toEqual(['note.md'])
+    expect(await readFileUtf8(dir, 'note.md')).toBe('readable')
+  })
+
+  test('a failed later upload preserves the completed download baseline', async () => {
+    const namespace = 'user:sync-partial'
+    const statePath = join(tempDir(), 'state.json')
+    const dir = tempDir()
+    const client = await realClient()
+    put(dir, 'note.md', 'v1')
+    await runSync(dir, client, { namespace, statePath })
+    const other = await realClient()
+    await other.push(namespace, { 'note.md': 'v2' })
+    put(dir, 'refusal.md', FAKE.github)
+    await expect(runSync(dir, client, { namespace, statePath })).rejects.toThrow()
+    expect(await readFileUtf8(dir, 'note.md')).toBe('v2')
+    rmSync(join(dir, 'refusal.md'))
+    put(dir, 'note.md', 'new local edit', Date.parse('2001-01-01Z'))
+    await runSync(dir, client, { namespace, statePath })
+    expect((await other.pull(namespace)).entries['note.md']).toBe('new local edit')
+  })
+
+  test('a staged write failure leaves the original note intact', async () => {
+    const namespace = 'user:sync-disk-full'
+    const dir = tempDir()
+    const client = await realClient()
+    put(dir, 'note.md', 'original', Date.parse('2001-01-01Z'))
+    await client.push(namespace, { 'note.md': 'incoming' })
+    const probe = await open(join(tempDir(), 'probe'), 'w')
+    const proto = Object.getPrototypeOf(probe)
+    await probe.close()
+    const write = proto.writeFile
+    proto.writeFile = async function (...args: unknown[]) {
+      if (args[0] === 'incoming') {
+        await write.call(this, 'partial')
+        throw new Error('disk full')
+      }
+      return write.apply(this, args)
+    }
+    try {
+      await expect(runSync(dir, client, { namespace, prefer: 'remote' })).rejects.toThrow(
+        'disk full',
+      )
+    } finally {
+      proto.writeFile = write
+    }
+    expect(await readFileUtf8(dir, 'note.md')).toBe('original')
+  })
+
   test('files deeper than the old push walker ever uploaded still sync', async () => {
     // Regression: pull wrote any depth an entry key named, while push's walker
     // stopped at three path segments, so deep files silently vanished from
@@ -776,7 +837,9 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
     const other = await realClient()
     await other.push(ns, { 'remote-new.md': 'never seen locally' })
 
+    const before = readFileSync(state)
     const r = await runSync(dir, client, { namespace: ns, statePath: state, dryRun: true })
+    expect(readFileSync(state)).toEqual(before)
     expect(r.dryRun).toBe(true)
     expect(r.uploaded.map(u => u.key)).toEqual(['a.md'])
     expect(r.downloaded.map(d => d.key)).toEqual(['remote-new.md'])
@@ -814,7 +877,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
       /** Hold the entry read open until the test edits the local file. */
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
-        if (prop === 'entry') {
+        if (prop === 'entries') {
           return async (...args: unknown[]) => {
             entryStarted?.()
             await entryGate
@@ -827,7 +890,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
 
     const run = runSync(dir, delayed, { namespace: ns, statePath: state })
     await started
-    put(dir, 'note.md', 'edited during the fetch')
+    put(dir, 'note.md', 'edited during the fetch', Date.parse('2001-01-01T00:00:00.000Z'))
     releaseEntry?.()
     const r = await run
 
@@ -854,7 +917,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
       /** Arm the stat hook once the download body has been requested. */
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
-        if (prop === 'entry') {
+        if (prop === 'entries') {
           return async (...args: unknown[]) => {
             armHook()
             return (value as (...a: unknown[]) => Promise<string>).call(target, ...args)
@@ -901,7 +964,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
       /** Hold the entry read open until a newer remote body has landed. */
       get(target, prop) {
         const value = Reflect.get(target, prop, target)
-        if (prop === 'entry') {
+        if (prop === 'entries') {
           return async (...args: unknown[]) => {
             entryStarted?.()
             await entryGate
@@ -915,8 +978,10 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
     const run = runSync(dir, delayed, { namespace: ns, statePath: state })
     await started
     await other.push(ns, { 'note.md': 'v3 written mid-fetch' })
+    const bodyTime = (await other.metadata(ns)).entryUpdatedAt['note.md']!
     releaseEntry?.()
     await run
+    expect(Math.abs(statSync(join(dir, 'note.md')).mtimeMs - Date.parse(bodyTime))).toBeLessThan(5)
 
     // The file got v3 even though metadata only knew v2. The baseline must
     // therefore be v3's hash; otherwise the next local edit looks like a
@@ -1016,7 +1081,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
       // Nothing escaped: the outside file is unchanged, and the file that was
       // actually opened (now under the moved parent) was never written.
       expect(readFileSync(outsideFile, 'utf8')).toBe('outside sentinel')
-      expect(readFileSync(join(dir, 'sub-opened', 'note.md'), 'utf8')).toBe('')
+      expect(existsSync(join(dir, 'sub-opened', 'note.md'))).toBe(false)
     },
   )
 })
@@ -1342,6 +1407,8 @@ describe('runSync remote deletions', () => {
     const other = await realClient()
     await other.delete(ns, 'gone.md')
 
+    const originalTime = Date.parse('2020-01-01T00:00:00Z')
+    touch(path, originalTime)
     let metadataCalls = 0
     let releaseRecheck: (() => void) | undefined
     const recheckGate = new Promise<void>(resolve => {
@@ -1377,7 +1444,7 @@ describe('runSync remote deletions', () => {
     await started
     // The plan saw a deletion; another client restores the key while the
     // removal is about to unlink the local file.
-    if (change === 'edit locally') put(dir, 'gone.md', 'fresh edit', Date.now() + 60_000)
+    if (change === 'edit locally') put(dir, 'gone.md', 'fresh edit', originalTime)
     else await other.push(ns, { 'gone.md': 'restored remotely' })
     releaseRecheck?.()
     const r = await run
@@ -1407,6 +1474,38 @@ describe('sync state under concurrent syncs', () => {
       syncStatePath({ ...settings, url: 'local', dataDir: '/data/two' }),
     )
   })
+  test.skipIf(!canCreateSymlinks)('directory aliases share deletion history', async () => {
+    const namespace = 'user:sync-alias'
+    const dir = tempDir(),
+      alias = join(tempDir(), 'alias')
+    symlinkSync(dir, alias, 'dir')
+    const statePath = join(tempDir(), 'state.json')
+    const client = await realClient()
+    put(dir, 'old.md', 'v1')
+    await runSync(dir, client, { namespace, statePath })
+    await client.delete(namespace, 'old.md')
+    expect((await runSync(alias, client, { namespace, statePath })).remoteDeleted).toEqual([
+      'old.md',
+    ])
+  })
+
+  test('an incomplete walk preserves history of a key absent remotely', async () => {
+    const namespace = 'user:sync-incomplete-state'
+    const dir = tempDir(),
+      moved = join(tempDir(), 'moved')
+    const statePath = join(tempDir(), 'state.json')
+    const client = await realClient()
+    put(dir, 'remember.md', 'v1')
+    await runSync(dir, client, { namespace, statePath })
+    await client.delete(namespace, 'remember.md')
+    renameSync(dir, moved)
+    await runSync(dir, client, { namespace, statePath, prune: true })
+    renameSync(moved, dir)
+    expect((await runSync(dir, client, { namespace, statePath })).remoteDeleted).toEqual([
+      'remember.md',
+    ])
+  })
+
   test('different pairs share one state file without losing baselines', async () => {
     const state = join(tempDir(), 'state.json')
     const cases = Array.from({ length: 8 }, (_, i) => {
@@ -1499,9 +1598,12 @@ describe('sync state under concurrent syncs', () => {
     // Without a pair lock the second run reaches its metadata read at once and
     // finishes with baselines captured before the first run's upload.
     await new Promise(resolve => setTimeout(resolve, 100))
-    expect(metadataCalls).toBe(1)
-
-    releaseFirst?.()
+    try {
+      expect(metadataCalls).toBe(1)
+    } finally {
+      releaseFirst?.()
+      await Promise.allSettled([first, second])
+    }
     const [a, b] = await Promise.all([first, second])
 
     expect(metadataCalls).toBe(2)
@@ -1529,7 +1631,10 @@ describe('client.pull observation', () => {
     const pulled = await client.pull(ns, { observe: false })
     expect(pulled.entries['note.md']).toBe('v2')
     // The base is still v1, so the delete must lose to the concurrent write.
-    await expect(client.delete(ns, 'note.md')).rejects.toThrow()
+    await expect(client.delete(ns, 'note.md')).rejects.toMatchObject({
+      status: 409,
+      details: { sentBase: { 'note.md': client.ciphertextHashOf(ns, 'note.md', 'v1') } },
+    })
     expect((await other.pull(ns)).entries['note.md']).toBe('v2')
   })
 
@@ -1551,5 +1656,38 @@ describe('client.pull observation', () => {
 /** The state key for a pair, computed the way runSync computes it. */
 async function syncStateKeyOf(dir: string, ns: string): Promise<string> {
   const { syncStateKey } = await import('../src/cli/sync.ts')
-  return syncStateKey(dir, ns)
+  const { realpath } = await import('node:fs/promises')
+  return syncStateKey(await realpath(dir), ns)
 }
+
+test.each([
+  0.01, 0.08,
+])('polling at %s seconds fires independently of debounce', async intervalSec => {
+  const { watchDirectory } = await import('../src/cli/sync.ts')
+  let handle: ReturnType<typeof watchDirectory> | undefined
+  try {
+    await new Promise<void>(resolve => {
+      handle = watchDirectory(tempDir(), resolve, { intervalSec, debounceMs: 50 })
+    })
+  } finally {
+    handle?.close()
+  }
+})
+
+test('native watch wakes when an empty root is replaced', async () => {
+  const { watchDirectory } = await import('../src/cli/sync.ts')
+  const root = tempDir()
+  let handle: ReturnType<typeof watchDirectory> | undefined
+  try {
+    const changed = new Promise<void>(resolve => {
+      handle = watchDirectory(root, resolve)
+    })
+    // Let the identity watcher take its initial sample before replacing the directory.
+    await Bun.sleep(100)
+    renameSync(root, join(tempDir(), 'original'))
+    mkdirSync(root)
+    await changed
+  } finally {
+    handle?.close()
+  }
+}, 15_000)

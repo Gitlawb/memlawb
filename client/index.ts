@@ -1165,7 +1165,11 @@ export class OpenRecallClient {
    * the keys that came back `ok`, nothing about any other, and `enumerated`
    * untouched.
    */
-  async entries(namespace: string, keys: string[]): Promise<EntriesResult> {
+  async entries(
+    namespace: string,
+    keys: string[],
+    opts: { observe?: boolean } = {},
+  ): Promise<EntriesResult> {
     const clock: Clock = { fetchMs: 0, parseMs: 0, decryptMs: 0, bytes: 0 }
     const frames = await this.fetchFrames(namespace, [...new Set(keys)], clock)
     const result: EntriesResult = {
@@ -1195,7 +1199,7 @@ export class OpenRecallClient {
       if (f.meta.updatedAt !== null) stamps[k] = f.meta.updatedAt
     }
     result.updatedAt = sanitizeUpdatedAt(stamps, result.entries)
-    this.record(namespace, seen, [])
+    if (opts.observe !== false) this.record(namespace, seen, [])
     return result
   }
 

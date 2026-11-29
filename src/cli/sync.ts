@@ -36,8 +36,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { constants, type Dirent, watch as fsWatch } from 'node:fs'
+import { constants, type Dirent, watch as fsWatch, unwatchFile, watchFile } from 'node:fs'
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -58,13 +59,6 @@ import { LOCAL_URL, type Settings } from './settings.ts'
 
 /** Only markdown files mirror, matching what `push` uploads and agents keep. */
 const MEMORY_EXTENSION = '.md'
-
-/**
- * At this many pending downloads one full pull beats the equivalent number of
- * single-entry reads. Below it, `view=entry` moves exactly the bytes needed
- * and nothing else.
- */
-const PULL_WHEN_DOWNLOADS_AT_LEAST = 8
 
 /** Default quiet period that coalesces a burst of filesystem events. */
 const WATCH_DEBOUNCE_MS = 500
@@ -140,7 +134,7 @@ export async function listMemoryFiles(dir: string): Promise<MemoryListing> {
 }
 
 /** A memory file's text and the mtime observed before it was read. */
-export type MemoryFileContents = { content: string; mtimeMs: number }
+export type MemoryFileContents = { content: string; mtimeMs: number; mode: number }
 
 /** An Error carrying a filesystem-style code callers can branch on. */
 function readError(message: string, code: string): NodeJS.ErrnoException {
@@ -217,7 +211,16 @@ export async function readMemoryFile(root: string, path: string): Promise<Memory
     const identity = await handle.stat({ bigint: true })
     await verifyOpenedPath(rootReal, path, identity)
 
-    return { content: await handle.readFile('utf8'), mtimeMs: info.mtimeMs }
+    const content = await handle.readFile('utf8')
+    const after = await handle.stat({ bigint: true })
+    if (
+      after.mtimeNs !== identity.mtimeNs ||
+      after.ctimeNs !== identity.ctimeNs ||
+      after.size !== identity.size
+    )
+      throw readError('local file changed while reading', 'ECHANGED')
+    await verifyOpenedPath(rootReal, path, after)
+    return { content, mtimeMs: info.mtimeMs, mode: info.mode }
   } finally {
     await handle.close()
   }
@@ -326,77 +329,50 @@ async function canonicalTarget(
   return null
 }
 
-/**
- * Write a downloaded entry only after proving the open descriptor is the file
- * at `path` inside the mirror.
- *
- * `canonicalTarget` resolves every parent and rejects a final symlink, but a
- * parent can still be replaced between that check and this open. The open
- * therefore uses `O_NOFOLLOW` but NOT `O_TRUNC`: truncating before verifying
- * would destroy the destination even when the write is refused. Once the
- * descriptor is open, `verifyOpenedPath` re-resolves the whole path and
- * requires the same bigint device/inode inside `root`. Only then is the old
- * body truncated, and every write after that goes through the descriptor, so
- * a later path swap cannot redirect or truncate anything else.
- *
- * The adopted remote mtime is also applied through the descriptor, not the
- * path, so it cannot touch a file substituted after the write.
- *
- * `planned` is the local file state the download decision was made from. An
- * editor can change the file IN PLACE — same inode, new mtime — after the
- * pre-write mtime guard and before this open, which the path/inode check
- * cannot see. A fresh descriptor stat therefore compares against `planned`
- * before truncating, so that edit is refused instead of silently discarded.
- * When no local file was planned, any non-empty file now at the path was
- * created concurrently and wins the same way.
- *
- * Failures use the same codes as `readMemoryFile`: `ELOOP`/`ENOTREG`/
- * `EOUTSIDE` mean the destination is unsafe, while `ECHANGED`/`ENOENT` mean a
- * concurrent local change won the race.
- */
+/** Stage complete bytes privately before publishing a download in the same directory. */
 async function writeDownloadedFile(
   root: string,
   path: string,
   plaintext: string,
   mtimeMs: number | null,
-  planned: LocalEntry | undefined,
+  expected?: Pick<MemoryFileContents, 'content' | 'mtimeMs'>,
 ): Promise<void> {
-  const rootReal = await realpath(root).catch(() => null)
-  if (rootReal === null) throw readError(`cannot resolve ${root}`, 'ENOENT')
-
-  const flags =
-    constants.O_WRONLY | constants.O_NOFOLLOW | (planned ? 0 : constants.O_CREAT | constants.O_EXCL)
-  const handle = await open(path, flags, 0o600).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'EEXIST') throw readError(`${path} appeared before download`, 'ECHANGED')
-    throw err
-  })
+  const parent = dirname(path)
+  const staged = join(parent, `.openrecall-${randomUUID()}.tmp`)
+  const handle = await open(staged, 'wx', 0o600)
   try {
-    const info = await handle.stat({ bigint: true })
-    if (!info.isFile()) throw readError(`${path} is not a regular file`, 'ENOTREG')
-
-    await verifyOpenedPath(rootReal, path, info)
-
-    // Re-read the descriptor after the path check. This catches an in-place
-    // edit between the runSync mtime guard and this open: the inode is
-    // unchanged, so only the fresh timestamp (or a non-empty file where none
-    // was planned) proves the snapshot moved underneath the decision.
-    const latest = await handle.stat()
-    if (planned !== undefined) {
-      if (!latest.isFile() || latest.mtimeMs !== planned.mtimeMs) {
-        throw readError(`${path} changed before writing`, 'ECHANGED')
-      }
-    } else if (latest.size !== 0) {
-      throw readError(`${path} was created before writing`, 'ECHANGED')
-    }
-
-    await handle.truncate(0)
+    const identity = await handle.stat({ bigint: true })
+    // Verify the parent even if the staged name vanished in a directory swap.
+    if (!isInside(root, await realpath(parent)))
+      throw readError('download directory moved', 'EOUTSIDE')
+    await verifyOpenedPath(root, staged, identity)
     await handle.writeFile(plaintext, 'utf8')
-    if (mtimeMs !== null && Number.isFinite(mtimeMs)) {
+    if (mtimeMs !== null) {
       const when = new Date(mtimeMs)
-      await handle.utimes(when, when).catch(() => {})
+      await handle.utimes(when, when)
+    }
+    if (expected) {
+      const current = await readMemoryFile(root, path)
+      if (current.mtimeMs !== expected.mtimeMs || current.content !== expected.content)
+        throw readError('local file changed during download', 'ECHANGED')
+      await handle.chmod(current.mode & 0o777)
+    }
+    await verifyOpenedPath(root, staged, identity)
+    if (expected) await rename(staged, path)
+    else {
+      // Exclusive publication: a concurrent creation, including an empty
+      // file, wins. The staged inode already contains the full download.
+      await link(staged, path).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'EEXIST')
+          throw readError('local file appeared during download', 'ECHANGED')
+        throw err
+      })
     }
   } finally {
     await handle.close()
+    if (isInside(root, await realpath(parent).catch(() => ''))) {
+      await rm(staged, { force: true })
+    }
   }
 }
 
@@ -607,16 +583,13 @@ export function syncStateKey(dir: string, namespace: string): string {
  * prunes nothing, which is the only safe fallback.
  */
 async function readSyncState(path: string): Promise<SyncStateFile> {
-  let fileExists = false
+  const text = await readFile(path, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null
+    throw err
+  })
+  if (text === null) return emptyState()
   try {
-    await readFile(path, 'utf8')
-    fileExists = true
-  } catch {
-    // File does not exist – treat as empty state (first sync ever).
-  }
-  if (!fileExists) return emptyState()
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown
+    const parsed: unknown = JSON.parse(text)
     if (!isRecord(parsed) || (parsed.version !== 1 && parsed.version !== 2)) {
       // Invalid version – treat as absent state, do not silently override.
       return emptyState()
@@ -644,12 +617,8 @@ async function readSyncState(path: string): Promise<SyncStateFile> {
       pairs[stateKey] = baselines
     }
     return { version: 2, pairs }
-  } catch (_err) {
-    // Parse or structure error in an existing state file – report and
-    // return empty state so the sync can proceed safely rather than
-    // crashing, but the error is logged for the operator.
-    // In a production setting this could be sent to a monitoring service.
-    // For now we return emptyState but the caller can inspect the error.
+  } catch {
+    // A damaged JSON document contributes no evidence for pruning.
     return emptyState()
   }
 }
@@ -751,7 +720,10 @@ export async function runSync(
   client: OpenRecallClient,
   opts: SyncOptions,
 ): Promise<SyncReport> {
-  const root = resolve(dir)
+  const root = await realpath(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return resolve(dir)
+    throw err
+  })
   const ns = opts.namespace
   const stateKey = syncStateKey(root, ns)
 
@@ -771,7 +743,7 @@ export async function runSync(
   return withLockFile(
     `${statePath}.${stateKey}.sync-lock`,
     () => syncOnce(root, ns, client, opts, stateKey),
-    Number.POSITIVE_INFINITY,
+    120_000, // Allow long transfers, but report a stranded lock if an unrelated PID was reused.
   )
 }
 
@@ -889,184 +861,190 @@ async function syncOnce(
   const downloads = plan.actions.filter(
     (a): a is Extract<SyncAction, { kind: 'download' }> => a.kind === 'download',
   )
-  const wanted = new Set(downloads.map(a => a.key))
+  let completed = false
   /** Ciphertext hash of the body actually written, not the metadata snapshot. */
   const downloadedHashes = new Map<string, string>()
-  let bodies: Record<string, string> | undefined
-  if (wanted.size >= PULL_WHEN_DOWNLOADS_AT_LEAST) {
-    // observe: false keeps the base armed by metadata; a pull in the middle of
-    // the sync must not replace it with a later remote observation.
-    bodies = (await client.pull(ns, { observe: false })).entries
-  }
-  for (const a of downloads) {
-    let plaintext: string | undefined
-    if (bodies) {
-      plaintext = Object.hasOwn(bodies, a.key) ? bodies[a.key] : undefined
-    } else {
-      plaintext = await client.entry(ns, a.key).then(
-        v => v,
-        // The entry vanished between the metadata read and this fetch — a
-        // concurrent delete, which the next sync will see. Not an error.
-        (err: unknown) => {
-          const code = (err as { code?: string })?.code
-          if (code === 'entry_not_found' || code === 'empty') return undefined
-          throw err
-        },
-      )
-    }
-    if (plaintext === undefined) {
-      report.downloadSkipped.push({ key: a.key, reason: 'vanished' })
-      continue
-    }
+  try {
+    const batch =
+      downloads.length > 0 && meta.supports.includes('entries-view')
+        ? await client.entries(
+            ns,
+            downloads.map(a => a.key),
+            { observe: false },
+          )
+        : undefined
+    for (const a of downloads) {
+      let plaintext: string | undefined
+      if (batch) {
+        if (batch.statuses[a.key] === 'unreadable')
+          throw new Error(`remote entry unreadable: ${flattenServerText(a.key, 300)}`)
+        plaintext = batch.entries[a.key]
+      } else {
+        plaintext = await client.entry(ns, a.key).then(
+          v => v,
+          // The entry vanished between the metadata read and this fetch — a
+          // concurrent delete, which the next sync will see. Not an error.
+          (err: unknown) => {
+            const code = (err as { code?: string })?.code
+            if (code === 'entry_not_found' || code === 'empty') return undefined
+            throw err
+          },
+        )
+      }
+      if (plaintext === undefined) {
+        report.downloadSkipped.push({ key: a.key, reason: 'vanished' })
+        continue
+      }
 
-    const dest = await canonicalTarget(root, a.key, false)
-    if (dest === null) {
-      report.downloadSkipped.push({ key: a.key, reason: 'unsafe_key' })
-      continue
-    }
-
-    // The plan used the local mtime from the start of this sync. If the file
-    // changed while the remote fetch was in flight, writing would silently
-    // discard the edit, so skip it and surface the key instead.
-    const planned = Object.hasOwn(local, a.key) ? local[a.key] : undefined
-    const current = await stat(dest).catch(() => null)
-    const unchanged = planned
-      ? current !== null && current.mtimeMs === planned.mtimeMs
-      : current === null
-    if (!unchanged) {
-      report.downloadSkipped.push({ key: a.key, reason: 'local-changed' })
-      continue
-    }
-
-    try {
-      // Adopting the remote write time happens inside this call, through the
-      // verified descriptor, so the NEXT conflict comparison has real evidence
-      // rather than "whenever this sync downloaded it" — and a path swapped
-      // after the write cannot have its mtime changed by mistake.
-      await writeDownloadedFile(root, dest, plaintext, a.remoteAt, planned)
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      // A symlink, non-regular file, or redirected parent appeared between
-      // canonicalTarget and the open.
-      if (code === 'ELOOP' || code === 'ENOTREG' || code === 'EOUTSIDE') {
+      const dest = await canonicalTarget(root, a.key, false)
+      if (dest === null) {
         report.downloadSkipped.push({ key: a.key, reason: 'unsafe_key' })
         continue
       }
-      // The destination changed after the mtime guard: a concurrent local edit
-      // (or removal) must not be overwritten.
-      if (code === 'ECHANGED' || code === 'ENOENT') {
+
+      // The plan used the local mtime from the start of this sync. If the file
+      // changed while the remote fetch was in flight, writing would silently
+      // discard the edit, so skip it and surface the key instead.
+      const planned = Object.hasOwn(local, a.key) ? local[a.key] : undefined
+      const current = await stat(dest).catch(() => null)
+      const unchanged = planned
+        ? current !== null && current.mtimeMs === planned.mtimeMs
+        : current === null
+      if (!unchanged) {
         report.downloadSkipped.push({ key: a.key, reason: 'local-changed' })
         continue
       }
-      throw err
-    }
 
-    // Record the hash of what was actually written. A remote writer can replace
-    // the entry between the metadata read and this fetch, so the plan's remote
-    // hash may already be stale; using the write's own hash keeps the NEXT
-    // local edit a one-sided change instead of a guessed conflict.
-    downloadedHashes.set(a.key, client.ciphertextHashOf(ns, a.key, plaintext))
-    report.downloaded.push({ key: a.key, reason: a.reason })
-  }
-
-  // ── Uploads ──
-  const uploads = plan.actions.filter(
-    (a): a is Extract<SyncAction, { kind: 'upload' }> => a.kind === 'upload',
-  )
-  if (uploads.length > 0) {
-    const toWrite: Record<string, string> = {}
-    for (const a of uploads) toWrite[a.key] = contents[a.key] as string
-    const pushed = await client.push(ns, toWrite)
-    for (const a of uploads) {
-      // A key the store refused is listed in `skipped` by its own response,
-      // and `uploaded`/`unchanged` cannot be trusted to name it: only the
-      // refusal list says a key was NOT stored.
-      if ((pushed.skipped ?? []).some(s => s.key === a.key)) continue
-      report.uploaded.push({ key: a.key, reason: a.reason })
-    }
-    report.skipped.push(...(pushed.skipped ?? []))
-  }
-
-  // ── Prunes ──
-  for (const a of plan.actions) {
-    if (a.kind !== 'prune') continue
-    if (!(await stillMissing(root, a.key))) {
-      report.pruneSkipped.push(a.key)
-      continue
-    }
-    if ((await client.delete(ns, a.key)).deleted) report.pruned.push(a.key)
-  }
-
-  // ── Local removals (--prefer remote on a remote deletion) ──
-  for (const a of plan.actions) {
-    if (a.kind !== 'remove-local') continue
-    // Verify the remote deletion before the final local check: the network
-    // request can outlast an editor save.
-    const fresh = await client.metadata(ns, { observe: false })
-    if (Object.hasOwn(fresh.entryChecksums, a.key)) {
-      report.remoteDeleted.push(a.key)
-      continue
-    }
-    const dest = await canonicalTarget(root, a.key, true)
-    if (dest === null) {
-      // The key is unsafe to touch; leave the file and keep reporting the
-      // deletion instead of claiming it was applied.
-      report.remoteDeleted.push(a.key)
-      continue
-    }
-    // The removal decision used the snapshot from the start of the sync. Check
-    // immediately before unlinking: an edit that landed while the sync was
-    // fetching must not be deleted. `lstat` also treats a substituted symlink
-    // as a local change instead of following it.
-    const planned = Object.hasOwn(local, a.key) ? local[a.key] : undefined
-    const current = await lstat(dest).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return null
-      throw err
-    })
-    if (
-      planned !== undefined &&
-      current !== null &&
-      (!current.isFile() || current.mtimeMs !== planned.mtimeMs)
-    ) {
-      report.remoteDeleted.push(a.key)
-      continue
-    }
-    await rm(dest, { force: true })
-    report.removedLocal.push(a.key)
-  }
-
-  // ── Remote deletions surfaced, not applied ──
-  for (const a of plan.actions) {
-    if (a.kind === 'remote-deleted') report.remoteDeleted.push(a.key)
-  }
-
-  // ── State ──
-  // Record each key's last-synced hash, not just its name. The hash is what
-  // lets the NEXT sync tell a one-sided change from clock skew, and what makes
-  // it safe to prune only a remote entry that has not changed since.
-  if (opts.statePath) {
-    const uploaded = new Set(report.uploaded.map(u => u.key))
-    const unchanged = new Set(report.unchanged)
-    const removedLocal = new Set(report.removedLocal)
-    const pruned = new Set(report.pruned)
-
-    // The update is applied to the latest state under a lock, so a concurrent
-    // sync of another pair keeps the baseline it recorded while this one ran.
-    await updateSyncState(opts.statePath, stateKey, oldPair => {
-      const nextPair: SyncBaselines = {}
-      for (const key of Object.keys(local)) {
-        if (downloadedHashes.has(key)) nextPair[key] = downloadedHashes.get(key) ?? null
-        else if (uploaded.has(key) || unchanged.has(key)) nextPair[key] = local[key]?.hash ?? null
-        else if (removedLocal.has(key)) continue
-        else if (Object.hasOwn(oldPair, key)) nextPair[key] = oldPair[key] ?? null
+      try {
+        // Adopting the remote write time happens inside this call, through the
+        // verified descriptor, so the NEXT conflict comparison has real evidence
+        // rather than "whenever this sync downloaded it" — and a path swapped
+        // after the write cannot have its mtime changed by mistake.
+        const hash = batch?.hashes[a.key] ?? client.ciphertextHashOf(ns, a.key, plaintext)
+        const stamp = batch?.updatedAt[a.key]
+        // The legacy single-entry response carries no per-entry write time.
+        const bodyTime = stamp ? Date.parse(stamp) : null
+        await writeDownloadedFile(
+          root,
+          dest,
+          plaintext,
+          bodyTime,
+          planned && { content: contents[a.key] as string, mtimeMs: planned.mtimeMs },
+        )
+        downloadedHashes.set(a.key, hash)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        // A symlink, non-regular file, or redirected parent appeared between
+        // canonicalTarget and the open.
+        if (code === 'ELOOP' || code === 'ENOTREG' || code === 'EOUTSIDE') {
+          report.downloadSkipped.push({ key: a.key, reason: 'unsafe_key' })
+          continue
+        }
+        // The destination changed after the mtime guard: a concurrent local edit
+        // (or removal) must not be overwritten.
+        if (code === 'ECHANGED' || code === 'ENOENT') {
+          report.downloadSkipped.push({ key: a.key, reason: 'local-changed' })
+          continue
+        }
+        throw err
       }
-      for (const key of Object.keys(remote)) {
-        if (Object.hasOwn(local, key) || pruned.has(key)) continue
-        if (downloadedHashes.has(key)) nextPair[key] = downloadedHashes.get(key) ?? null
-        else if (Object.hasOwn(oldPair, key)) nextPair[key] = oldPair[key] ?? null
+
+      report.downloaded.push({ key: a.key, reason: a.reason })
+    }
+
+    // ── Uploads ──
+    const uploads = plan.actions.filter(
+      (a): a is Extract<SyncAction, { kind: 'upload' }> => a.kind === 'upload',
+    )
+    if (uploads.length > 0) {
+      const toWrite: Record<string, string> = {}
+      for (const a of uploads) toWrite[a.key] = contents[a.key] as string
+      const pushed = await client.push(ns, toWrite)
+      for (const a of uploads) {
+        // A key the store refused is listed in `skipped` by its own response,
+        // and `uploaded`/`unchanged` cannot be trusted to name it: only the
+        // refusal list says a key was NOT stored.
+        if ((pushed.skipped ?? []).some(s => s.key === a.key)) continue
+        report.uploaded.push({ key: a.key, reason: a.reason })
       }
-      return nextPair
-    })
+      report.skipped.push(...(pushed.skipped ?? []))
+    }
+
+    // ── Prunes ──
+    for (const a of plan.actions) {
+      if (a.kind !== 'prune') continue
+      if (!(await stillMissing(root, a.key))) {
+        report.pruneSkipped.push(a.key)
+        continue
+      }
+      if ((await client.delete(ns, a.key)).deleted) report.pruned.push(a.key)
+    }
+
+    // ── Local removals (--prefer remote on a remote deletion) ──
+    for (const a of plan.actions) {
+      if (a.kind !== 'remove-local') continue
+      // Verify the remote deletion before the final local check: the network
+      // request can outlast an editor save.
+      const fresh = await client.metadata(ns, { observe: false })
+      if (Object.hasOwn(fresh.entryChecksums, a.key)) {
+        report.remoteDeleted.push(a.key)
+        continue
+      }
+      const dest = await canonicalTarget(root, a.key, true)
+      if (dest === null) {
+        // The key is unsafe to touch; leave the file and keep reporting the
+        // deletion instead of claiming it was applied.
+        report.remoteDeleted.push(a.key)
+        continue
+      }
+      // The removal decision used the snapshot from the start of the sync. Check
+      // immediately before unlinking: an edit that landed while the sync was
+      // fetching must not be deleted. readMemoryFile also verifies the path
+      // and descriptor identity before returning the current bytes.
+      const planned = Object.hasOwn(local, a.key) ? local[a.key] : undefined
+      const current = await readMemoryFile(root, dest).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null
+        if (['ELOOP', 'ENOTREG', 'EOUTSIDE', 'ECHANGED'].includes(err.code ?? '')) return undefined
+        throw err
+      })
+      if (
+        current !== null &&
+        (!current ||
+          !planned ||
+          current.mtimeMs !== planned.mtimeMs ||
+          current.content !== contents[a.key])
+      ) {
+        report.remoteDeleted.push(a.key)
+        continue
+      }
+      await rm(dest, { force: true })
+      report.removedLocal.push(a.key)
+    }
+
+    // ── Remote deletions surfaced, not applied ──
+    for (const a of plan.actions) {
+      if (a.kind === 'remote-deleted') report.remoteDeleted.push(a.key)
+    }
+
+    completed = true
+  } finally {
+    if (opts.statePath)
+      await updateSyncState(opts.statePath, stateKey, oldPair => {
+        const next = { ...oldPair }
+        // A failed or partial listing cannot prove an unseen pair disappeared.
+        if (completed && complete) {
+          for (const key of Object.keys(oldPair)) {
+            if (!Object.hasOwn(local, key) && !Object.hasOwn(remote, key)) delete next[key]
+          }
+        }
+        for (const key of skippedLinks) delete next[key]
+        for (const key of report.unchanged) next[key] = local[key]!.hash
+        for (const { key } of report.uploaded) next[key] = local[key]!.hash
+        for (const [key, hash] of downloadedHashes) next[key] = hash
+        for (const key of report.pruned) delete next[key]
+        for (const key of report.removedLocal) delete next[key]
+        return next
+      })
   }
 
   return report
@@ -1197,7 +1175,7 @@ export function watchDirectory(
   const pollEvery = (sec: number) => {
     if (polling) return
     polling = true
-    const id = setInterval(() => debouncer.schedule(), sec * 1000)
+    const id = setInterval(onChange, sec * 1000)
     stoppers.push(() => clearInterval(id))
   }
 
@@ -1212,6 +1190,16 @@ export function watchDirectory(
         if (name !== null && !name.endsWith(MEMORY_EXTENSION)) return
         debouncer.schedule()
       })
+      // Native watches follow an inode. Poll the directory identity so a
+      // replacement wakes the CLI and it installs a watch on the new root.
+      const observeRoot = (
+        current: import('node:fs').BigIntStats,
+        previous: import('node:fs').BigIntStats,
+      ) => {
+        if (current.dev !== previous.dev || current.ino !== previous.ino) onChange()
+      }
+      watchFile(dir, { bigint: true, interval: POLL_FALLBACK_SEC * 1000 }, observeRoot)
+      stoppers.push(() => unwatchFile(dir, observeRoot))
       watcher.on('error', () => {
         watcher.close()
         pollEvery(POLL_FALLBACK_SEC)
