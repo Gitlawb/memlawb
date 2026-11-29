@@ -47,10 +47,11 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { OpenRecallClient } from '../../client/index.ts'
 import { flattenServerText } from '../../client/index.ts'
 import { sha256Hex } from '../hash.ts'
@@ -117,6 +118,8 @@ export async function listMemoryFiles(dir: string): Promise<MemoryListing> {
         links.add(key)
         continue
       }
+      if (entry.isDirectory() && /^\.openrecall-sync-recovery-[0-9a-f]{64}$/.test(entry.name))
+        throw new Error(`Unfinished sync: inspect ${path} before retrying`)
       if (entry.isDirectory()) {
         pending.push({ path, prefix: key })
         continue
@@ -203,12 +206,12 @@ export async function readMemoryFile(root: string, path: string): Promise<Memory
 
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
+    const identity = await handle.stat({ bigint: true })
     const info = await handle.stat()
     if (!info.isFile()) throw readError(`${path} is not a regular file`, 'ENOTREG')
 
     // Identity uses bigint stats; mtime uses the plain stat above so it matches
     // the `mtimeMs` every other comparison in this module sees exactly.
-    const identity = await handle.stat({ bigint: true })
     await verifyOpenedPath(rootReal, path, identity)
 
     const content = await handle.readFile('utf8')
@@ -329,6 +332,57 @@ async function canonicalTarget(
   return null
 }
 
+/** Move the current pathname aside before validating it. Publishing and
+ * restoring both use an exclusive link, so neither can replace a newer edit.
+ * A competing creation or a crash leaves the displaced note recoverable. */
+const RECOVERY_PREFIX = '.openrecall-sync-recovery-'
+function recoveryDir(path: string): string {
+  return join(dirname(path), RECOVERY_PREFIX + sha256Hex(basename(path)))
+}
+
+async function withCapturedNote(
+  root: string,
+  path: string,
+  expected: Pick<MemoryFileContents, 'content' | 'mtimeMs'>,
+  apply: (mode: number) => Promise<void>,
+): Promise<void> {
+  const dir = recoveryDir(path)
+  const backup = join(dir, basename(path))
+  if (!isInside(root, await realpath(dirname(path)))) throw readError('directory moved', 'EOUTSIDE')
+  await mkdir(dir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'EEXIST') throw new Error(`Unfinished sync: inspect ${dir} before retrying`)
+    throw err
+  })
+  let holding = false
+  try {
+    await rename(path, backup)
+    holding = true
+    const prior = await readMemoryFile(root, backup)
+    if (prior.content !== expected.content || prior.mtimeMs !== expected.mtimeMs)
+      throw readError('local file changed before publication', 'ECHANGED')
+    await apply(prior.mode)
+    // Only the private name is ever removed, never the public pathname.
+    await rm(backup)
+    holding = false
+  } catch (err) {
+    if (holding) {
+      try {
+        await link(backup, path)
+      } catch (restoreError) {
+        throw new AggregateError(
+          [err, restoreError],
+          `Sync stopped. The displaced note is at ${backup}; inspect it and ${path} before retrying.`,
+        )
+      }
+      await rm(backup)
+      holding = false
+    }
+    throw err
+  } finally {
+    if (!holding) await rmdir(dir)
+  }
+}
+
 /** Stage complete bytes privately before publishing a download in the same directory. */
 async function writeDownloadedFile(
   root: string,
@@ -351,23 +405,17 @@ async function writeDownloadedFile(
       const when = new Date(mtimeMs)
       await handle.utimes(when, when)
     }
-    if (expected) {
-      const current = await readMemoryFile(root, path)
-      if (current.mtimeMs !== expected.mtimeMs || current.content !== expected.content)
-        throw readError('local file changed during download', 'ECHANGED')
-      await handle.chmod(current.mode & 0o777)
-    }
-    await verifyOpenedPath(root, staged, identity)
-    if (expected) await rename(staged, path)
-    else {
-      // Exclusive publication: a concurrent creation, including an empty
-      // file, wins. The staged inode already contains the full download.
+    const publish = async (mode?: number) => {
+      if (mode !== undefined) await handle.chmod(mode & 0o777)
+      await verifyOpenedPath(root, staged, identity)
       await link(staged, path).catch((err: NodeJS.ErrnoException) => {
         if (err.code === 'EEXIST')
           throw readError('local file appeared during download', 'ECHANGED')
         throw err
       })
     }
+    if (expected) await withCapturedNote(root, path, expected, publish)
+    else await publish()
   } finally {
     await handle.close()
     if (isInside(root, await realpath(parent).catch(() => ''))) {
@@ -792,11 +840,8 @@ async function syncOnce(
     }
   }
 
-  // The one metadata read that arms everything: checksums for the plan,
-  // timestamps for conflicts, and the recorded observation that base-arms the
-  // client's writes, so a concurrent remote change between this read and the
-  // push below is refused (409) rather than silently clobbered.
-  const meta = await client.metadata(ns)
+  // Bind writes to this plan's checksums, independently of other client reads.
+  const meta = await client.metadata(ns, { observe: false })
   const remote: Record<string, RemoteEntry> = {}
   const skippedLinks: string[] = []
   for (const [key, hash] of Object.entries(meta.entryChecksums)) {
@@ -862,6 +907,7 @@ async function syncOnce(
     (a): a is Extract<SyncAction, { kind: 'download' }> => a.kind === 'download',
   )
   let completed = false
+  let transferError: unknown
   /** Ciphertext hash of the body actually written, not the metadata snapshot. */
   const downloadedHashes = new Map<string, string>()
   try {
@@ -959,7 +1005,8 @@ async function syncOnce(
     if (uploads.length > 0) {
       const toWrite: Record<string, string> = {}
       for (const a of uploads) toWrite[a.key] = contents[a.key] as string
-      const pushed = await client.push(ns, toWrite)
+      const base = Object.fromEntries(uploads.map(({ key }) => [key, remote[key]?.hash ?? null]))
+      const pushed = await client.push(ns, toWrite, { base })
       for (const a of uploads) {
         // A key the store refused is listed in `skipped` by its own response,
         // and `uploaded`/`unchanged` cannot be trusted to name it: only the
@@ -977,7 +1024,8 @@ async function syncOnce(
         report.pruneSkipped.push(a.key)
         continue
       }
-      if ((await client.delete(ns, a.key)).deleted) report.pruned.push(a.key)
+      if ((await client.delete(ns, a.key, { base: remote[a.key]!.hash })).deleted)
+        report.pruned.push(a.key)
     }
 
     // ── Local removals (--prefer remote on a remote deletion) ──
@@ -1001,23 +1049,23 @@ async function syncOnce(
       // immediately before unlinking: an edit that landed while the sync was
       // fetching must not be deleted. readMemoryFile also verifies the path
       // and descriptor identity before returning the current bytes.
-      const planned = Object.hasOwn(local, a.key) ? local[a.key] : undefined
-      const current = await readMemoryFile(root, dest).catch((err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT') return null
-        if (['ELOOP', 'ENOTREG', 'EOUTSIDE', 'ECHANGED'].includes(err.code ?? '')) return undefined
-        throw err
-      })
-      if (
-        current !== null &&
-        (!current ||
-          !planned ||
-          current.mtimeMs !== planned.mtimeMs ||
-          current.content !== contents[a.key])
-      ) {
-        report.remoteDeleted.push(a.key)
-        continue
+      const planned = local[a.key]!
+      try {
+        await withCapturedNote(
+          root,
+          dest,
+          { content: contents[a.key]!, mtimeMs: planned.mtimeMs },
+          async () => {},
+        )
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT') {
+          if (!['ELOOP', 'ENOTREG', 'EOUTSIDE', 'ECHANGED'].includes(code ?? '')) throw err
+          report.remoteDeleted.push(a.key)
+          continue
+        }
+        // Already absent. Never unlink a pathname that could be recreated.
       }
-      await rm(dest, { force: true })
       report.removedLocal.push(a.key)
     }
 
@@ -1027,6 +1075,9 @@ async function syncOnce(
     }
 
     completed = true
+  } catch (err) {
+    transferError = err
+    throw err
   } finally {
     if (opts.statePath)
       await updateSyncState(opts.statePath, stateKey, oldPair => {
@@ -1044,6 +1095,13 @@ async function syncOnce(
         for (const key of report.pruned) delete next[key]
         for (const key of report.removedLocal) delete next[key]
         return next
+      }).catch((stateError: unknown) => {
+        if (!completed)
+          throw new AggregateError(
+            [transferError, stateError],
+            `Sync failed (${String(transferError)}); recording completed transfers also failed (${String(stateError)})`,
+          )
+        throw stateError
       })
   }
 

@@ -197,6 +197,13 @@ Only regular `.md` files whose bytes live inside the directory are mirrored.
 Symlinked files and symlinked directories are skipped, so a link cannot pull
 content from elsewhere on disk into the namespace.
 
+If an editor saves a new file while sync is replacing an existing note, sync
+keeps the editor's file at its original path. If sync reports an unfinished
+operation, inspect the sibling `.openrecall-sync-recovery-…` directory named
+in the error. Compare its saved note with the current file, keep the versions
+you need, then move the recovery directory outside the mirror before retrying.
+An interrupted sync can also leave this directory behind.
+
 `--prune` is state-guarded: an entry is deleted only when a previous sync of
 the same (directory, namespace) pair saw a local file for it AND the server's
 current ciphertext hash still matches the hash that sync recorded. A remote

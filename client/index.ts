@@ -1524,7 +1524,7 @@ export class OpenRecallClient {
   async push(
     namespace: string,
     entries: Record<string, string>,
-    opts?: { deletions?: string[] },
+    opts?: { deletions?: string[]; base?: Record<string, string | null> },
   ): Promise<PushResult> {
     // Defense in depth: scan plaintext for secrets BEFORE it is encrypted and
     // leaves the machine. `block` throws; `warn` reports and proceeds.
@@ -1567,7 +1567,18 @@ export class OpenRecallClient {
       return { namespace, version: view.version, uploaded, unchanged, deleted: [], skipped: [] }
     }
 
-    const sent = this.baseFor(namespace, [...uploaded, ...deletions])
+    const keys = [...uploaded, ...deletions]
+    const sent = opts?.base
+      ? {
+          base: Object.fromEntries(
+            keys.map(key => {
+              if (!Object.hasOwn(opts.base!, key))
+                throw new Error('explicit write base is missing a key')
+              return [key, opts.base![key]]
+            }),
+          ),
+        }
+      : this.baseFor(namespace, keys)
     const res = await this.request('push', namespace, this.endpoint(namespace), {
       method: 'PUT',
       headers: this.headers({ 'content-type': 'application/json' }),
@@ -1605,11 +1616,18 @@ export class OpenRecallClient {
   }
 
   /** Delete one entry. Reports whether the store actually removed anything. */
-  async delete(namespace: string, entryKey: string): Promise<DeleteResult> {
+  async delete(
+    namespace: string,
+    entryKey: string,
+    opts?: { base: string | null },
+  ): Promise<DeleteResult> {
     const observed = this.observed.get(namespace)
-    const seen =
-      observed && Object.hasOwn(observed.hashes, entryKey) ? observed.hashes[entryKey] : undefined
-    if (!seen && observed?.enumerated) {
+    const seen = opts
+      ? opts.base
+      : observed && Object.hasOwn(observed.hashes, entryKey)
+        ? observed.hashes[entryKey]
+        : undefined
+    if (seen === null || (!seen && observed?.enumerated)) {
       // This client has enumerated the namespace and the key was not in it, so
       // the delete must assert that absence exactly as a push would. DELETE
       // cannot carry it: the server reads `base` off the query string and

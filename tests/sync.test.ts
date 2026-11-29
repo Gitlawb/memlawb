@@ -17,6 +17,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -621,11 +622,22 @@ describe('runSync against the real server, store and crypto', () => {
       fetch: await localFetch(resolve(process.env.DATA_DIR!)),
     })
     await foreign.push(ns, { prefs: 'not a sync entry' })
-    await client.push(ns, { 'note.md': 'readable' })
-    const dir = tempDir()
-    const result = await runSync(dir, client, { namespace: ns })
-    expect(result.downloaded.map(row => row.key)).toEqual(['note.md'])
-    expect(await readFileUtf8(dir, 'note.md')).toBe('readable')
+    const { config } = await import('../src/config.ts')
+    const oldLimit = config.limits.maxEntriesPerNamespace
+    const notes = Object.fromEntries(
+      Array.from({ length: 8 }, (_, i) => [`note-${i}.md`, `readable ${i}`]),
+    )
+    try {
+      Object.assign(config.limits, { maxEntriesPerNamespace: 12 })
+      await client.push(ns, notes)
+      const dir = tempDir()
+      const result = await runSync(dir, client, { namespace: ns })
+      expect(result.downloaded.map(row => row.key)).toEqual(Object.keys(notes))
+      for (const [key, content] of Object.entries(notes))
+        expect(await readFileUtf8(dir, key)).toBe(content)
+    } finally {
+      Object.assign(config.limits, { maxEntriesPerNamespace: oldLimit })
+    }
   })
 
   test('a failed later upload preserves the completed download baseline', async () => {
@@ -671,6 +683,67 @@ describe('runSync against the real server, store and crypto', () => {
       proto.writeFile = write
     }
     expect(await readFileUtf8(dir, 'note.md')).toBe('original')
+  })
+
+  test('a concurrent save at publication keeps both versions recoverable', async () => {
+    const namespace = 'user:sync-publication-save'
+    const dir = tempDir()
+    const path = put(dir, 'note.md', 'original', Date.parse('2001-01-01Z'))
+    const client = await realClient()
+    await client.push(namespace, { 'note.md': 'remote' })
+    const probe = await open(join(tempDir(), 'probe'), 'w')
+    const proto = Object.getPrototypeOf(probe)
+    await probe.close()
+    const chmod = proto.chmod
+    proto.chmod = async function (...args: unknown[]) {
+      writeFileSync(path, 'editor save', { flag: 'wx' })
+      return chmod.apply(this, args)
+    }
+    try {
+      await expect(runSync(dir, client, { namespace, prefer: 'remote' })).rejects.toThrow(
+        'displaced note',
+      )
+    } finally {
+      proto.chmod = chmod
+    }
+    expect(readFileSync(path, 'utf8')).toBe('editor save')
+    const recovery = readdirSync(dir).find(name => name.startsWith('.openrecall-sync-recovery-'))!
+    expect(readFileSync(join(dir, recovery, 'note.md'), 'utf8')).toBe('original')
+    await expect(runSync(dir, client, { namespace, prune: true })).rejects.toThrow(
+      'Unfinished sync',
+    )
+    expect((await client.pull(namespace)).entries).toEqual({ 'note.md': 'remote' })
+  })
+
+  test('a dry run preserves the calling client’s previous write base', async () => {
+    const namespace = 'user:sync-dry-observation'
+    const client = await realClient()
+    await client.push(namespace, { 'note.md': 'v1' })
+    await client.metadata(namespace)
+    const other = await realClient()
+    await other.push(namespace, { 'note.md': 'v2' })
+    await runSync(tempDir(), client, { namespace, dryRun: true })
+    await expect(client.delete(namespace, 'note.md')).rejects.toMatchObject({ status: 409 })
+  })
+
+  test('a shared client read cannot change the base of a planned upload', async () => {
+    const namespace = 'user:sync-planned-base'
+    const dir = tempDir()
+    put(dir, 'note.md', 'local')
+    const client = await realClient()
+    const other = await realClient()
+    const push = client.push.bind(client)
+    client.push = async (...args) => {
+      await other.push(namespace, { 'note.md': 'newer remote note' })
+      await client.metadata(namespace)
+      return push(...args)
+    }
+    await expect(runSync(dir, client, { namespace })).rejects.toMatchObject({
+      status: 409,
+      details: { sentBase: { 'note.md': null } },
+    })
+    expect((await other.pull(namespace)).entries['note.md']).toBe('newer remote note')
+    expect(await readFileUtf8(dir, 'note.md')).toBe('local')
   })
 
   test('files deeper than the old push walker ever uploaded still sync', async () => {
@@ -952,6 +1025,7 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
     const other = await realClient()
     await other.push(ns, { 'note.md': 'v2' })
 
+    const planTime = (await other.metadata(ns)).entryUpdatedAt['note.md']!
     let releaseEntry: (() => void) | undefined
     const entryGate = new Promise<void>(resolve => {
       releaseEntry = resolve
@@ -977,10 +1051,12 @@ describe('runSync conflict resolution, by baseline and real timestamps', () => {
 
     const run = runSync(dir, delayed, { namespace: ns, statePath: state })
     await started
+    await Bun.sleep(25)
     await other.push(ns, { 'note.md': 'v3 written mid-fetch' })
     const bodyTime = (await other.metadata(ns)).entryUpdatedAt['note.md']!
     releaseEntry?.()
     await run
+    expect(Date.parse(bodyTime) - Date.parse(planTime)).toBeGreaterThan(5)
     expect(Math.abs(statSync(join(dir, 'note.md')).mtimeMs - Date.parse(bodyTime))).toBeLessThan(5)
 
     // The file got v3 even though metadata only knew v2. The baseline must
@@ -1660,15 +1736,32 @@ async function syncStateKeyOf(dir: string, ns: string): Promise<string> {
   return syncStateKey(await realpath(dir), ns)
 }
 
+async function watchDeadline(changed: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      changed,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('watch callback timed out')), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 test.each([
   0.01, 0.08,
 ])('polling at %s seconds fires independently of debounce', async intervalSec => {
   const { watchDirectory } = await import('../src/cli/sync.ts')
   let handle: ReturnType<typeof watchDirectory> | undefined
   try {
-    await new Promise<void>(resolve => {
-      handle = watchDirectory(tempDir(), resolve, { intervalSec, debounceMs: 50 })
-    })
+    await watchDeadline(
+      new Promise<void>(resolve => {
+        handle = watchDirectory(tempDir(), resolve, { intervalSec, debounceMs: 50 })
+      }),
+      1_000,
+    )
   } finally {
     handle?.close()
   }
@@ -1686,7 +1779,7 @@ test('native watch wakes when an empty root is replaced', async () => {
     await Bun.sleep(100)
     renameSync(root, join(tempDir(), 'original'))
     mkdirSync(root)
-    await changed
+    await watchDeadline(changed, 10_000)
   } finally {
     handle?.close()
   }
