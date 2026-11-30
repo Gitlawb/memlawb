@@ -48,7 +48,7 @@ import {
  * server that enforces the write precondition from one that ignores an unknown
  * body field, so it would report a guarantee it is not getting.
  */
-const SUPPORTS = ['base-precondition', 'entry-view', 'entries-view']
+const SUPPORTS = ['base-precondition', 'entry-view', 'entries-view', 'hashes-updated-at']
 
 /**
  * `Promise.all(items.map(fn))` with at most `limit` calls in flight. A small
