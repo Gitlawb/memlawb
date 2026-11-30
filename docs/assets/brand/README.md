@@ -8,10 +8,9 @@ corner suggests returning to work with the context already there.
   horizontal lockup in pine ink.
 - [Wordmark for dark backgrounds](./openrecall-logo-dark.svg): transparent
   horizontal lockup in paper ink.
-- [README banner](./openrecall-banner.svg): fixed dark surface for consistent
-  contrast on GitHub and npm.
-- [Mobile banner](./openrecall-banner-mobile.svg): a simpler composition for
-  narrow screens, selected through the README's `picture` element.
+- [README banner](./openrecall-banner.svg): a saved project decision illustrated as a stack of ruled index cards.
+- [Mobile banner](./openrecall-banner-mobile.svg): a stacked composition for narrow screens.
+- [Storage illustration](./openrecall-storage.svg): where a note is encrypted and how it reaches local or remote storage.
 
 | Color | Hex | Use |
 |---|---|---|
