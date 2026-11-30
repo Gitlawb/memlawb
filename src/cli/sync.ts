@@ -354,6 +354,7 @@ async function withCapturedNote(
     throw err
   })
   let holding = false
+  let applied = false
   try {
     await rename(path, backup)
     holding = true
@@ -361,10 +362,20 @@ async function withCapturedNote(
     if (prior.content !== expected.content || prior.mtimeMs !== expected.mtimeMs)
       throw readError('local file changed before publication', 'ECHANGED')
     await apply(prior.mode)
+    applied = true
+    // An editor can still write to the displaced inode through an open descriptor.
+    const final = await readMemoryFile(root, backup)
+    if (final.content !== prior.content || final.mtimeMs !== prior.mtimeMs)
+      throw readError('displaced note changed during publication', 'ECHANGED')
     // Only the private name is ever removed, never the public pathname.
     await rm(backup)
     holding = false
   } catch (err) {
+    if (applied)
+      throw new Error(
+        `Sync stopped. The displaced note is at ${backup}; inspect it and ${path} before retrying.`,
+        { cause: err },
+      )
     if (holding) {
       try {
         await link(backup, path)

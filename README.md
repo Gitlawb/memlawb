@@ -202,7 +202,9 @@ keeps the editor's file at its original path. If sync reports an unfinished
 operation, inspect the sibling `.openrecall-sync-recovery-…` directory named
 in the error. Compare its saved note with the current file, keep the versions
 you need, then move the recovery directory outside the mirror before retrying.
-An interrupted sync can also leave this directory behind.
+An interrupted sync can also leave this directory behind. Editors that keep a
+writable file descriptor open can still modify the displaced file after sync's
+final check. Close those writers before using sync to replace or remove a note.
 
 `--prune` is state-guarded: an entry is deleted only when a previous sync of
 the same (directory, namespace) pair saw a local file for it AND the server's

@@ -715,6 +715,32 @@ describe('runSync against the real server, store and crypto', () => {
     expect((await client.pull(namespace)).entries).toEqual({ 'note.md': 'remote' })
   })
 
+  test('an editor writing through an open descriptor during publication keeps its edit', async () => {
+    const namespace = 'user:sync-descriptor-save'
+    const dir = tempDir()
+    const path = put(dir, 'note.md', 'original', Date.parse('2001-01-01Z'))
+    const client = await realClient()
+    await client.push(namespace, { 'note.md': 'remote' })
+    const editor = await open(path, 'r+')
+    const proto = Object.getPrototypeOf(editor)
+    const chmod = proto.chmod
+    proto.chmod = async function (...args: unknown[]) {
+      await editor.writeFile('saved by editor')
+      return chmod.apply(this, args)
+    }
+    try {
+      await expect(runSync(dir, client, { namespace, prefer: 'remote' })).rejects.toThrow(
+        'displaced note',
+      )
+    } finally {
+      proto.chmod = chmod
+      await editor.close()
+    }
+    expect(readFileSync(path, 'utf8')).toBe('remote')
+    const recovery = readdirSync(dir).find(name => name.startsWith('.openrecall-sync-recovery-'))!
+    expect(readFileSync(join(dir, recovery, 'note.md'), 'utf8')).toBe('saved by editor')
+  })
+
   test('a dry run preserves the calling client’s previous write base', async () => {
     const namespace = 'user:sync-dry-observation'
     const client = await realClient()
