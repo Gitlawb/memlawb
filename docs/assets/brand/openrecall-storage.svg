@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="518" viewBox="0 0 680 518" role="img" aria-labelledby="title desc">
+  <title id="title">Where OpenRecall encrypts a note</title>
+  <desc id="desc">On your machine the agent exchanges readable notes with the MCP process. That process holds the passphrase, encrypts note contents, and can store them locally or send them to a self-hosted server.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="4" markerHeight="4" refX="8" refY="5" orient="auto-start-reverse"><path d="M0 0l10 5-10 5z" fill="#23604d"/></marker>
+  </defs>
+  <rect width="680" height="518" rx="16" fill="#f5f5e9"/>
+  <rect x="18" y="18" width="644" height="332" rx="15" fill="#e9efe2" stroke="#76a28a" stroke-width="2" stroke-dasharray="7 6"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="43" y="57" fill="#365c4d" font-size="22" font-weight="bold">Your machine</text>
+    <rect x="43" y="88" width="193" height="64" rx="9" fill="#fffdf0" stroke="#7d9b86"/>
+    <text x="140" y="128" fill="#143c31" font-size="25" text-anchor="middle">Agent</text>
+    <path d="M247 120h103" fill="none" stroke="#23604d" stroke-width="3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <text x="298" y="100" fill="#274d40" font-size="18" text-anchor="middle">notes</text>
+    <rect x="362" y="76" width="270" height="92" rx="10" fill="#153e34"/>
+    <text x="497" y="115" fill="#eef8f2" font-size="25" font-weight="bold" text-anchor="middle">OpenRecall MCP</text>
+    <text x="497" y="145" fill="#b6eacc" font-size="19" text-anchor="middle">Holds the passphrase</text>
+    <path d="M497 170v50H147v37m350-37v186" fill="none" stroke="#23604d" stroke-width="3"/>
+    <path d="M147 246v11" stroke="#23604d" stroke-width="3" marker-end="url(#arrow)"/>
+    <path d="M497 392v14" stroke="#23604d" stroke-width="3" marker-end="url(#arrow)"/>
+    <circle cx="497" cy="220" r="5" fill="#23604d"/>
+    <text x="230" y="207" fill="#274d40" font-size="21">Encrypted note contents</text>
+    <rect x="43" y="269" width="209" height="57" rx="9" fill="#fffdf0" stroke="#7d9b86"/>
+    <text x="147" y="305" fill="#143c31" font-size="23" text-anchor="middle">Local store</text>
+    <text x="43" y="390" fill="#365c4d" font-size="22" font-weight="bold">Optional remote storage</text>
+    <rect x="362" y="418" width="270" height="67" rx="9" fill="#153e34"/>
+    <text x="497" y="460" fill="#eef8f2" font-size="24" text-anchor="middle">Self-hosted server</text>
+  </g>
+</svg>

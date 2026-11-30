@@ -1,97 +1,46 @@
-<p align="center">
-  <picture>
-    <source media="(max-width: 640px)" srcset="docs/assets/brand/openrecall-banner-mobile.svg" />
-    <img src="docs/assets/brand/openrecall-banner.svg" alt="OpenRecall — Your agents change. Your memory stays. One encrypted memory across projects, agents, and sessions." width="100%" />
-  </picture>
-</p>
+# OpenRecall
 
-<h1 align="center">One memory. Every agent.</h1>
+OpenRecall gives your agents a shared memory. Save a project decision in Claude Code,
+then ask Codex or Cursor about it in a fresh session. You choose which notes to
+keep. OpenRecall encrypts their contents on your machine before storing them.
 
-<p align="center">
-  Persistent context for your whole agent stack.<br />
-  Open source. Local by default. Encrypted before storage.
-</p>
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/assets/brand/openrecall-banner-mobile.svg" />
+  <img src="docs/assets/brand/openrecall-banner.svg" width="100%" alt="A project note passes from Claude Code to Codex. It records why the team chose SQLite for offline field notes." />
+</picture>
 
-<p align="center">
-  <a href="https://github.com/Twigpine/openrecall/actions/workflows/ci.yml"><img src="https://github.com/Twigpine/openrecall/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
-  <a href="https://www.npmjs.com/package/@twigpine/openrecall"><img src="https://img.shields.io/npm/v/@twigpine/openrecall?color=40866a" alt="npm version" /></a>
-  <a href="https://www.npmjs.com/package/@twigpine/openrecall"><img src="https://img.shields.io/npm/dm/@twigpine/openrecall?color=40866a" alt="Monthly npm downloads" /></a>
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/storage-end--to--end_encrypted-40866a" alt="Storage is end-to-end encrypted" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-40866a" alt="MIT license" /></a>
-  <a href="https://github.com/Twigpine/openrecall/tags"><img src="https://img.shields.io/github/v/tag/Twigpine/openrecall?label=release&color=40866a" alt="Latest release" /></a>
-  <a href="https://github.com/Twigpine/openrecall/discussions"><img src="https://img.shields.io/badge/discussions-open-40866a" alt="GitHub Discussions" /></a>
-  <a href="https://discord.gg/k68zFR6AcB"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
-  <a href="https://x.com/twigpine"><img src="https://img.shields.io/badge/X-@twigpine-000000?logo=x&logoColor=white" alt="Twigpine on X" /></a>
-</p>
+[![npm version](https://img.shields.io/npm/v/@twigpine/openrecall?color=40866a)](https://www.npmjs.com/package/@twigpine/openrecall)
+[![CI](https://github.com/Twigpine/openrecall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Twigpine/openrecall/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-40866a)](./LICENSE)
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#memory-across-projects">Project memory</a> ·
-  <a href="#use-from-any-agent">Agent setup</a> ·
-  <a href="#self-host-a-server">Self-host</a> ·
-  <a href="#security-model">Security</a> ·
-  <a href="#community">Community</a>
-</p>
-
-Switch agents. Come back to a project next week. Keep the useful context.
-
-**OpenRecall is the memory layer for your agents:** shared preferences, project
-decisions, and durable notes that Claude Code, Codex, Cursor, Zero, OpenClaude,
-and your own agents can reuse. Memory is encrypted on your machine; the local
-store or sync server holds ciphertext. Start locally, then self-host when you
-want the same memory on more than one machine.
-
-Built by [Twigpine](https://twigpine.com), alongside
-[Zero](https://github.com/Twigpine/zero) and
-[OpenClaude](https://github.com/Twigpine/openclaude).
-
-## Why OpenRecall
-
-| What you need | What OpenRecall gives you |
-|---|---|
-| Context that survives a new session | Durable notes your connected agents can recall and update |
-| Preferences shared across tools | One MCP memory interface for every connected agent |
-| Projects that stay organized | Discoverable project scopes, with shared preferences recalled alongside project facts |
-| Control over your data | Encryption on your machine, with local storage or a server you run |
-| A small first step | Install, initialize, connect your agents; local mode needs no server |
-| Memory worth keeping | A shared agent guide for recall, deduplication, and pruning, plus a scanner that blocks likely secrets |
+[Quick start](#quick-start) · [Agent setup](#use-from-any-agent) · [Directory sync](#mirror-a-memory-directory) · [TypeScript client](#use-as-a-library) · [How it works](#how-it-works)
 
 ## Quick start
 
-```bash
-npm i -g @twigpine/openrecall     # Node 24.22.1+
-openrecall init                   # one passphrase, kept owner-only in ~/.openrecall
-openrecall setup all --write      # connect every agent found on this machine
-openrecall status                 # check the config and the store
-```
-
-Restart your agents and they share one memory. No server is involved: this is
-local mode. `setup` without `--write` is a dry run that prints every change
-first; where an agent has its own `mcp add`, that is what it uses, and any JSON
-file it edits is backed up. Per-agent notes, including Zero's sandbox and the
-Claude Code / OpenClaude plugin, are in [docs/agents.md](./docs/agents.md).
-
-To point an agent at a hosted service instead, print the block to paste:
+Install with Node.js 24.22.1 or newer.
 
 ```bash
-# prints the MCP config block, plus a fresh passphrase shown once
-openrecall card <owner> https://memory.twigpine.com
+npm i -g @twigpine/openrecall
+openrecall init
+openrecall setup all --write
+openrecall status
 ```
 
-The passphrase is generated locally and never leaves the machine: it is printed
-for you to store, and the block carries a placeholder rather than the value. The
-service key is never printed either, even if `OPENRECALL_API_KEY` is set; paste
-it into the block yourself. The URL must be `https` unless it points at a
-loopback host.
+This uses the local store on your machine. To preview the agent configuration
+changes, run `openrecall setup all` before applying them. Restart the agents you
+connected so they load the memory tools. [Agent-specific setup instructions](./docs/agents.md)
 
-That block is a public interface, not example output. The consumer integrations
-point back at it rather than restating it, and a test asserts that every
-environment variable it emits is one the server still reads, so a rename here
-fails in this repository instead of at spawn time in another one.
+**Try it in two sessions.** Open the same repository in two connected agents.
+Substitute its `host/owner/repo` ID for `example.org/team/field-notes` in both prompts.
 
-> **Zero-knowledge means no recovery.** The passphrase in
-> `~/.openrecall/config.json` is the only key to your memory. Back that file up;
-> nobody, including the host, can recover it.
+1. In Claude Code, ask *“Use OpenRecall to save this decision in the project memory for example.org/team/field-notes: we chose SQLite so field notes can be read and edited offline.”*
+2. In a fresh Codex session, ask *“Recall the project memory for example.org/team/field-notes. Why did we choose SQLite?”*
+
+The second agent should find the offline requirement in the saved note. You can
+also try this in two sessions of the same agent.
+
+> Back up the passphrase created by `openrecall init`. With the default setup,
+> it lives in `~/.openrecall/config.json`. You need it to decrypt your notes.
 
 ## Three ways to use it
 
@@ -119,6 +68,8 @@ speaks MCP, register a stdio server. The agent's config holds no secrets:
   }
 }
 ```
+
+For a hosted setup, `openrecall card <owner> <https-url>` prints an MCP configuration block and a new passphrase. Store the passphrase privately and supply your service key on the client.
 
 Claude Code and OpenClaude can install the plugin instead, which bundles the
 MCP server and the memory skill:
@@ -171,67 +122,25 @@ client gets it.
 
 ## Mirror a memory directory
 
-Agents that read memory FILES rather than call MCP tools — Claude Code and
-OpenClaude memory directories — change both sides at different times.
-`push` only uploads and `pull` only downloads; `sync` reconciles:
+If your agent keeps Markdown files on disk, preview what would move between
+that directory and your configured namespace.
 
 ```bash
-openrecall sync ./memories                 # bidirectional, one round trip
-openrecall sync ./memories --dry-run       # plan and report, write nothing
-openrecall sync ./memories --watch         # re-sync whenever the directory settles
-openrecall sync ./memories --watch --interval 30  # poll every 30s for local and remote changes
-openrecall sync ./memories --prune         # also delete remote entries whose local
-                                           # file a previous sync of this pair saw
+openrecall sync ./memories --dry-run
 ```
 
-Per entry, the newest write wins. Unchanged entries cost no transfer in either
-direction: deterministic encryption means the client computes the ciphertext
-hash locally and compares it to the server's, so only entries whose hashes
-differ are moved. When both sides changed, the server's per-entry write times
-decide which is newer; if the server predates that field, the key is left
-untouched and reported, and `--prefer local` or `--prefer remote` decides. The
-state file also keeps each key's last-synced hash, so a clock-skewed local mtime
-cannot make unchanged bytes look like a new edit.
+Here, `review.md` exists only in the directory, `storage.md` exists only in the
+store, and a third note already matches.
 
-Only regular `.md` files whose bytes live inside the directory are mirrored.
-Symlinked files and symlinked directories are skipped, so a link cannot pull
-content from elsewhere on disk into the namespace.
+```text
+dry run — sync user:me ↔ ./memories: 1 uploaded, 1 downloaded, 1 unchanged
+  ↑ review.md (new)
+  ↓ storage.md (new)
+```
 
-If an editor saves a new file while sync is replacing an existing note, sync
-keeps the editor's file at its original path. If sync reports an unfinished
-operation, inspect the sibling `.openrecall-sync-recovery-…` directory named
-in the error. Compare its saved note with the current file, keep the versions
-you need, then move the recovery directory outside the mirror before retrying.
-An interrupted sync can also leave this directory behind. Editors that keep a
-writable file descriptor open can still modify the displaced file after sync's
-final check. Close those writers before using sync to replace or remove a note.
-
-`--prune` is state-guarded: an entry is deleted only when a previous sync of
-the same (directory, namespace) pair saw a local file for it AND the server's
-current ciphertext hash still matches the hash that sync recorded. A remote
-entry this directory has never seen, or one that changed remotely since the
-last sync, is downloaded rather than deleted, so a mirror cannot destroy a
-colleague's or another agent's concurrent writes. The guard lives in
-`~/.openrecall/sync/<store-scope>/state.json` as the last-synced ciphertext hash per key.
-Switching remote accounts, servers, or local data directories starts a separate sync history.
-
-A deletion that happened remotely is reported rather than applied or silently
-re-uploaded: the local file is kept and the report names it. Re-run with
-`--prefer remote` to remove those local files, or `--prefer local` to restore
-them to the namespace.
-
-`--watch` re-runs the sync when the directory settles (debounced); on platforms
-without recursive watching it falls back to polling. `--interval <sec>` only
-takes effect together with `--watch`: `--watch --interval <sec>` polls at that
-fixed cadence, while `--interval` on its own still performs one sync and exits.
-A watcher only sees **local** filesystem events, so a change made on another
-machine is not noticed until the next local edit; use `--watch --interval <sec>`
-when the directory must also poll for remote changes.
-
-`sync` also fixes an old asymmetry: `push`
-used to skip `.md` files more than three levels deep while `pull` wrote them at
-any depth, so a directory synced down and pushed back silently lost its deeper
-files — both now walk the whole tree.
+Run `openrecall sync ./memories` to apply the plan. For a directory shared
+across machines, `--watch --interval 30` checks for local and remote changes
+every 30 seconds. [Conflicts, deletion, and file recovery](./SYNC.md)
 
 ## Self-host a server
 
@@ -254,8 +163,7 @@ Supabase key table in [`migrations/`](./migrations) instead of static keys.
 `ALLOW_UNAUTHENTICATED=true` skips auth entirely, for a server bound to
 localhost only. A Docker image (`ghcr.io/twigpine/openrecall`) and a
 [`fly.toml`](./fly.toml) are included; configuration is in
-[`.env.example`](./.env.example). What lands on the server is ciphertext: grep
-its data directory for any plaintext and you will find nothing.
+[`.env.example`](./.env.example). Note contents reach the server as ciphertext.
 
 ## Standalone binaries
 
@@ -305,26 +213,25 @@ for code that wants the sync protocol itself.
 
 ## How it works
 
-```
-agent (Claude Code · Zero · OpenClaude · Codex · Cursor · …)
-   │   MCP tools: plaintext in, plaintext out
-   ▼  openrecall mcp — runs on your machine, holds the passphrase
-   │  [ client/crypto.ts — encrypt with a key derived from your passphrase ]
-   │   ciphertext
-   ▼
-local store (~/.openrecall/data)   or   openrecall server (crypto-blind)
-                                            ▼
-                                  BlobStore: fs | s3 (Tigris/R2/AWS)
-```
+Your agent sends notes to the OpenRecall MCP process on your machine. That
+process encrypts note contents before writing them to the local store or a
+self-hosted server. On recall, it decrypts and ranks the notes locally, then
+returns the relevant passage to the agent.
+
+<img src="docs/assets/brand/openrecall-storage.svg" width="680" alt="The agent and OpenRecall exchange readable notes on your machine. The local store and the optional remote server receive encrypted note contents." />
+
+The storage server can see metadata such as entry keys, so choose filenames
+with that in mind. Your connected agent receives the plaintext it requests.
+[Security model and threat boundaries](./SECURITY.md)
 
 ## Security model
 
 - **Encryption.** AES-256-GCM with
   `key = scrypt(passphrase, salt = sha256("openrecall:" + namespace))`.
 - **Integrity.** The entry key is GCM additional authenticated data, so a blob
-  is bound to its key and cannot be swapped or replayed.
-- **Determinism.** A synthetic-IV nonce enables delta sync; the only leak is
-  whether two entries are byte-identical.
+  encrypted for one entry cannot be substituted under a different key.
+- **Determinism.** A synthetic-IV nonce enables delta sync; repeated writes of the same
+  content under the same entry key produce the same ciphertext.
 - **Key custody.** The passphrase lives only in `~/.openrecall/config.json`
   (mode 0600) or your environment, and only the local MCP/CLI process reads it.
   Agent configs never contain it.
@@ -354,8 +261,8 @@ process and the threat model.
 
 ## HTTP API
 
-All bodies are ciphertext; the server validates sizes and hashes without
-decrypting anything.
+Entry contents travel as ciphertext. The server uses entry keys, sizes and
+hashes to serve requests without decrypting notes.
 
 | Method | Route | Purpose |
 |---|---|---|
@@ -363,6 +270,7 @@ decrypting anything.
 | `GET` | `/api/memory/:ns` | full data (ciphertext entries + checksums) |
 | `GET` | `/api/memory/:ns?view=hashes` | per-key checksums + write times, for delta sync and directory mirrors |
 | `GET` | `/api/memory/:ns?view=entry&key=<entryKey>` | one entry's ciphertext, without fetching the rest |
+| `POST` | `/api/memory/:ns?view=entries` | read the selected entry keys in one request |
 | `PUT` | `/api/memory/:ns` | delta upsert `{ entries, deletions?, base? }` |
 | `DELETE` | `/api/memory/:ns?key=<entryKey>[&base=sha256:<hex>]` | remove one entry |
 
@@ -370,7 +278,7 @@ A *namespace* (`user:me`, `repo:owner/name`, `agent:intern`) is the unit of
 scoping, and entry keys mirror a memory directory (`MEMORY.md`,
 `feedback/x.md`). The hashes view also reports `entryUpdatedAt` (per-key write
 times, the ordering evidence a directory sync needs), `supports` (capabilities
-a client can rely on, currently `base-precondition`, `entry-view` and
+a client can rely on, currently `base-precondition`, `entry-view`, `entries-view` and
 `hashes-updated-at`) and `erasure` (whether this deployment's store really
 removes bytes on delete).
 
@@ -409,13 +317,9 @@ never turns into a `500`.
 
 ## Status
 
-**Beta.** `@twigpine/openrecall` 0.2.1 is on npm, published from CI with
-provenance. The crypto-blind server, client
-crypto, CLI, local mode, MCP server, agent setup, secret scanner, quotas, and
-rate limiting are implemented and covered by `bun test`, including real MCP
-sessions over stdio under both Bun and Node and an install of the packed
-package under Node. Next: the hosted beta at `memory.twigpine.com` and a
-self-service console for API keys. See [ROADMAP.md](./ROADMAP.md).
+**Beta.** The [npm package](https://www.npmjs.com/package/@twigpine/openrecall)
+shows the current published version. See [GitHub Releases](https://github.com/Twigpine/openrecall/releases)
+for changelogs and binaries, or the [roadmap](./ROADMAP.md) for planned work.
 
 ## Development
 
@@ -443,6 +347,8 @@ server.** A test walks the import graph to enforce it. See
 [CONTRIBUTING.md](./CONTRIBUTING.md) for the full guide.
 
 ## Community
+
+Built by [Twigpine](https://twigpine.com), alongside [Zero](https://github.com/Twigpine/zero) and [OpenClaude](https://github.com/Twigpine/openclaude).
 
 - Use [GitHub Discussions](https://github.com/Twigpine/openrecall/discussions) for Q&A, ideas, and community conversation
 - Use [GitHub Issues](https://github.com/Twigpine/openrecall/issues) for confirmed bugs and actionable feature work
