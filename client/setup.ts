@@ -29,15 +29,18 @@
 /** The agent configs this card is written for. Both take the same MCP block. */
 export type SetupTarget = 'openclaude' | 'zero'
 
-export type SetupCardInput = {
+type SetupCardDetails = {
   /** The owner id the service key resolves to. Pins the namespace. */
   owner: string
   /** Service URL. https, or http against loopback. */
   url: string
-  /** The service key issued by the console. Public-ish: it identifies, it does not decrypt. */
-  apiKey: string
   /** Example repository name for the per-codebase namespace convention. */
   repo?: string
+}
+
+export type SetupCardInput = SetupCardDetails & {
+  /** The service key issued by the console. Public-ish: it identifies, it does not decrypt. */
+  apiKey: string
 }
 
 /**
@@ -165,12 +168,21 @@ export function assertServiceUrl(url: string): string {
  * caller shows the generated value separately, in the one place it exists.
  */
 export function renderSetupCard(target: SetupTarget, input: SetupCardInput): string {
+  return renderCard(target, input, input.apiKey)
+}
+
+/** Render a card for CLI output using a placeholder for the service key. */
+export function renderSetupCardTemplate(target: SetupTarget, input: SetupCardDetails): string {
+  return renderCard(target, input, '<paste your service key here>')
+}
+
+function renderCard(target: SetupTarget, input: SetupCardDetails, keyValue: string): string {
   const url = assertServiceUrl(input.url)
   const owner = ownerNamespace(input.owner)
   const perRepo = repoNamespace(input.owner, input.repo ?? 'my-repo')
   const env = [
     ['OPENRECALL_URL', url],
-    ['OPENRECALL_API_KEY', input.apiKey],
+    ['OPENRECALL_API_KEY', keyValue],
     ['OPENRECALL_PASSPHRASE', '<paste your passphrase here>'],
     ['OPENRECALL_NAMESPACE', owner],
     ['OPENRECALL_SCAN', 'block'],

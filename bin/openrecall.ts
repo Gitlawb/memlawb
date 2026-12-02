@@ -24,7 +24,7 @@ import { spawn } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { flattenServerText } from '../client/index.ts'
-import { generateRetypablePassphrase, renderSetupCard } from '../client/setup.ts'
+import { generateRetypablePassphrase, renderSetupCardTemplate } from '../client/setup.ts'
 import { describeTarget, makeClient } from '../src/cli/client.ts'
 import {
   configTooOpen,
@@ -391,10 +391,9 @@ async function cmdSync(dir: string, namespace: string | undefined, args: Args) {
  * placeholder so the key stays out of scrollback, logs and agent transcripts.
  */
 function cmdCard(owner: string, url: string | undefined) {
-  const card = renderSetupCard('openclaude', {
+  const card = renderSetupCardTemplate('openclaude', {
     owner,
     url: url ?? process.env.OPENRECALL_URL ?? 'https://memory.twigpine.com',
-    apiKey: '<paste your service key here>',
   })
   console.log(card)
   console.log(
