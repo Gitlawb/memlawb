@@ -188,3 +188,46 @@ A performance change states its numbers in the PR body, from `status
 --timings` or from the benchmark scripts, before and after, on the same machine
 and the same store. Timings are single-machine medians and are compared only
 against the same machine's baseline.
+
+## Release scorecard
+
+The paired evaluator runs two npm archives over MCP stdio under Node. One evaluator
+generates both inputs and scores both responses. The primary pilot measure counts
+how often the first five visible results supply every required fact under the
+4,000-character cap. Each fact has an allowed source key in a frozen synthetic
+project snapshot. A second project contains conflicting values under the same key.
+Empty results and errors stay in the denominator. For an incomplete response the
+reader fetches visible keys in rank order until it has the evidence or exhausts
+the list. The report counts those reads and their elapsed tool time.
+
+The scorecard also reports first and top-five key retrieval for all 205 existing
+diagnostic queries, stale-above-current within the visible five, abstention,
+response bytes, initialization and local recall latency. The five evidence
+scenarios form a development pilot. A tied pair on all five has a zero-width
+empirical bootstrap interval. Generalization requires independent held-out tasks.
+One local timing session per archive is descriptive. Fresh-agent outcomes and
+synced-store timings need their own experiments.
+
+With dependencies installed and both commits available in Git, run the following
+from the evaluator checkout. Use a new output directory on each run.
+
+```sh
+bun scripts/release-bench/run.ts "$REF_TGZ" "$REF_SHA" "$CANDIDATE_TGZ" "$CANDIDATE_SHA" "$OUT"
+bun scripts/release-bench/run.ts validate "$OUT/scorecard-v1.json" "$CANDIDATE_TGZ" "$CANDIDATE_SHA"
+```
+
+To prepare a local archive, run `bun install --frozen-lockfile`, `bun run build`
+and `npm pack --ignore-scripts --pack-destination "$DEST"` in a clean checkout
+of each product revision. A self-comparison uses the same archive and SHA twice.
+The JSON retains per-query responses and timings, archive and lockfile hashes,
+fixture identity and evaluator digest. Compare history under a changed evaluator
+by replaying both archives. Keep earlier reports under their original versions.
+
+Release PRs produce a preview. The release verification job repacks the tagged
+commit, measures it against the preceding stable npm version below the candidate
+and the v0.3.0 anchor, and uploads the candidate tarball with both reports.
+Coincident references run once. Publication revalidates the reports, ships the
+measured tarball and checks npm's SHA-512 integrity. GitHub release assets retain
+the first JSON and Markdown measurements. A parser error, cross-project fixture
+disclosure, invalid follow-up read, or missing or incompatible scorecard fails
+the gate. The existing deterministic ranker regression test still runs in verify.

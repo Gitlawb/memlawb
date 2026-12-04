@@ -26,3 +26,30 @@ jobs:
       # Change it in package.json, not here.
       - name: Lint, type-check, build, test
         run: bun run verify
+
+  release-scorecard:
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.2'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.1'
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Measure the release PR
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bun scripts/release-bench/release.ts compare "$RUNNER_TEMP/benchmark" "$CANDIDATE_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-scorecards
+          path: ${{ runner.temp }}/benchmark/reports/
+          if-no-files-found: error

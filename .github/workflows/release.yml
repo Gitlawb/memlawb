@@ -82,6 +82,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.release-please.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
@@ -94,6 +95,16 @@ jobs:
           node-version: '24.22.1'
       - run: bun install --frozen-lockfile
       - run: bun run verify
+      - name: Measure the release package against shipped references
+        env:
+          CANDIDATE_SHA: ${{ needs.release-please.outputs.sha }}
+        run: bun scripts/release-bench/release.ts compare "$RUNNER_TEMP/benchmark" "$CANDIDATE_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-benchmark
+          path: ${{ runner.temp }}/benchmark/
+          if-no-files-found: error
+          overwrite: true
 
   publish:
     needs: [release-please, verify]
@@ -136,6 +147,15 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-benchmark
+          path: ${{ runner.temp }}/benchmark
+      - name: Validate the package and scorecards before publication
+        env:
+          CANDIDATE_SHA: ${{ needs.release-please.outputs.sha }}
+        run: bun scripts/release-bench/release.ts check "$RUNNER_TEMP/benchmark" "$CANDIDATE_SHA"
+
       # Approvals can land out of order. If a newer version is already on npm,
       # this one must not take npm's `latest` dist-tag or the `latest` image
       # tag, and npm 11 refuses to publish it as `latest` implicitly anyway.
@@ -166,10 +186,17 @@ jobs:
           if npm view "@twigpine/openrecall@$v" version >/dev/null 2>&1; then
             echo "@twigpine/openrecall@$v is already on npm; skipping publish"
           elif [ "$IS_LATEST" = "true" ]; then
-            npm publish --access public --ignore-scripts
+            npm publish "$RUNNER_TEMP/benchmark/candidate.tgz" --access public --ignore-scripts
           else
-            npm publish --access public --ignore-scripts --tag backport
+            npm publish "$RUNNER_TEMP/benchmark/candidate.tgz" --access public --ignore-scripts --tag backport
           fi
+
+      - name: Verify the distributed tarball matches the benchmark
+        run: |
+          v=$(node -p "require('./package.json').version")
+          expected="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/benchmark/candidate.tgz" | openssl base64 -A)"
+          actual=$(npm view "@twigpine/openrecall@$v" dist.integrity)
+          test "$expected" = "$actual"
 
       # Standalone binaries, for a machine with neither Bun nor Node. Bun
       # cross-compiles every target from one runner. They are handed to the
@@ -218,6 +245,35 @@ jobs:
         with:
           name: binaries
           path: binaries
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-benchmark
+          path: benchmark
+      - name: Attach benchmark reports and preserve existing release records
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          mkdir recorded
+          for file in benchmark/reports/*.json; do
+            name=${file##*/}
+            if grep -Fxq "$name" assets.txt; then
+              gh release download "$TAG" --pattern "$name" --dir recorded --repo "$GITHUB_REPOSITORY"
+              # Keep the first measurements, including timings, across reruns.
+              for selector in .candidate.artifact .reference.artifact .evaluator .fixture; do
+                diff <(jq -S "$selector" "$file") <(jq -S "$selector" "recorded/$name")
+              done
+            else
+              gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+              cp "$file" "recorded/$name"
+            fi
+            summary=${name%.json}.md
+            if ! grep -Fxq "$summary" assets.txt; then
+              jq -ej '.markdown' "recorded/$name" > "recorded/$summary"
+              gh release upload "$TAG" "recorded/$summary" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
       - name: Attach binaries to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
