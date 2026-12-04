@@ -5,6 +5,18 @@ automatically by [release-please](https://github.com/googleapis/release-please)
 from [Conventional Commits](https://www.conventionalcommits.org/) — edit commit
 messages, not this file.
 
+## [0.3.1](https://github.com/Twigpine/openrecall/compare/v0.3.0...v0.3.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **cli:** isolate setup-card output from service credentials ([#41](https://github.com/Twigpine/openrecall/issues/41)) ([4924075](https://github.com/Twigpine/openrecall/commit/492407552eb4a229c07a3108b07c407f44081b6c))
+
+
+### Performance Improvements
+
+* **recall:** surface complementary evidence within a clipped passage ([#43](https://github.com/Twigpine/openrecall/issues/43)) ([5e60f25](https://github.com/Twigpine/openrecall/commit/5e60f2579109f4d15d5184a9e0717341757832ed))
+
 ## [0.3.0](https://github.com/Twigpine/openrecall/compare/v0.2.1...v0.3.0) (2026-11-30)
 
 
