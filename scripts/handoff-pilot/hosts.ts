@@ -62,6 +62,8 @@ function argumentsFor(host: Host) {
     '--enable',
     'skip_host_skill_discovery',
     '-c',
+    'suppress_unstable_features_warning=true',
+    '-c',
     'web_search="disabled"',
     '-c',
     'model_reasoning_effort="low"',
@@ -89,12 +91,25 @@ export function readReply(host: Host, stdout: string) {
     .trim()
     .split('\n')
     .map(line => JSON.parse(line))
+  // CLI 0.173 emits the feature advisory as an item of type "error" before
+  // turn.started. Keep actual turn errors and unexpected tools disqualifying.
+  const firstTurn = events.findIndex(e => e.type === 'turn.started')
+  const isStartupAdvisory = (e: (typeof events)[number], i: number) =>
+    i < firstTurn &&
+    e.type === 'item.completed' &&
+    e.item?.type === 'error' &&
+    typeof e.item.message === 'string' &&
+    e.item.message.startsWith(
+      'Under-development features enabled: skip_host_skill_discovery. Under-development features are incomplete',
+    )
   if (
     events.some(
-      e =>
+      (e, i) =>
         e.type === 'turn.failed' ||
         e.type === 'error' ||
-        (e.item && !['agent_message', 'reasoning'].includes(e.item.type)),
+        (e.item &&
+          !['agent_message', 'reasoning'].includes(e.item.type) &&
+          !isStartupAdvisory(e, i)),
     )
   )
     throw Error('Failed turn or unexpected tool activity')

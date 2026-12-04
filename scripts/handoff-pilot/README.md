@@ -51,3 +51,9 @@ The first recorded run used Codex CLI 0.173.0 and Claude Code 2.1.336. Its
 case mix and grading were frozen before either model ran. Use a new snapshot
 and directory after any protocol change. To replay an old report, check out
 the benchmark commit recorded with those results.
+
+The December 4 pilot scorecard uses evaluator commit `bcac056`. That run retained
+three Codex execution errors. The CLI represented a startup advisory as an error
+item even on a successful turn. The current launcher suppresses that advisory
+and its parser recognizes it before turn start. Replay the December 4 files
+with the original commit to preserve the original grading and protocol digest.

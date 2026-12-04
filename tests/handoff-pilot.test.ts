@@ -67,3 +67,24 @@ test('rejects Codex tool activity and incomplete turns', () => {
     ),
   ).toThrow()
 })
+
+test('the Codex startup advisory does not invalidate a subsequent completed answer', () => {
+  const advisory = JSON.stringify({
+    type: 'item.completed',
+    item: {
+      type: 'error',
+      message:
+        'Under-development features enabled: skip_host_skill_discovery. Under-development features are incomplete and may behave unpredictably.',
+    },
+  })
+  const turn = [
+    '{"type":"turn.started"}',
+    '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}',
+    '{"type":"turn.completed","usage":{}}',
+  ]
+  expect(readReply('codex', [advisory, ...turn].join('\n')).answer).toBe('ok')
+  expect(() => readReply('codex', [turn[0], advisory, ...turn.slice(1)].join('\n'))).toThrow()
+  expect(() =>
+    readReply('codex', [advisory.replace('Under-development', 'Unexpected'), ...turn].join('\n')),
+  ).toThrow()
+})
