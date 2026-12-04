@@ -235,6 +235,20 @@ describe('recall region bounds against the in-memory client stub', () => {
     expect(r.text).not.toContain('## Unrelated')
   })
 
+  test('a clipped paragraph can show two separated facts within the same hit budget', async () => {
+    const start = 'Samples arrive at the north dock.'
+    const end = 'The inspection certificate expires in September.'
+    const body = `${start + ' The intervening observations were routine.'.repeat(45)} ${end}`
+    const tools = makeTools(makeStubClient({ 'delivery.md': body }), 'user:me')
+    const reply = await tools.recall(
+      'Where do samples arrive and when does the inspection certificate expire?',
+    )
+    expect(reply.text).toContain(start)
+    expect(reply.text).toContain(end)
+    const passage = reply.text.split('### delivery.md\n')[1].split('\n(region only;')[0]
+    expect(passage.length).toBeLessThanOrEqual(600)
+  })
+
   test('a fenced block that fits comes back whole', async () => {
     const body = [
       '## Rotation command',

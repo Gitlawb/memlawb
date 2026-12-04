@@ -513,6 +513,39 @@ function clip(text: string, cap: number): string {
   return `${(space > cap * 0.6 ? slice.slice(0, space) : slice).trimEnd()}…`
 }
 
+/** Keep the opening context and, when it adds query coverage, one later sentence
+ * from the same paragraph. Both excerpts use the existing per-hit allowance. */
+function clipPassages(text: string, query: string, cap: number): string {
+  const opening = clip(text, cap)
+  if (text.length <= cap) return opening
+  const terms = new Set(tokenize(query))
+  const shown = new Set(tokenize(opening))
+  const missing = new Set([...terms].filter(term => !shown.has(term)))
+  if (missing.size === 0) return opening
+
+  // Start at a sentence or line boundary beyond the visible opening. Keeping
+  // the second passage whole avoids clipping a value or a trailing qualifier.
+  const boundary = /(?<=[.!?])\s+|\n+/g
+  boundary.lastIndex = opening.length - 1
+  if (!boundary.exec(text)) return opening
+  let best = ''
+  let coverage = 0
+  for (const sentence of text.slice(boundary.lastIndex).split(boundary)) {
+    const passage = sentence.trim()
+    if (!passage || passage.length > Math.floor(cap / 2)) continue
+    const matched = new Set(tokenize(passage).filter(term => missing.has(term))).size
+    if (matched > coverage) {
+      coverage = matched
+      best = passage
+      if (matched === missing.size) break
+    }
+  }
+  if (!best) return opening
+  const combined = `${clip(text, cap - best.length - 1)}\n${best}`
+  const retained = new Set(tokenize(combined))
+  return [...terms].every(term => !shown.has(term) || retained.has(term)) ? combined : opening
+}
+
 /**
  * The part of one entry worth returning for this query: the matching paragraph,
  * prefixed by its heading, clipped to `cap`. When the matching paragraph is
@@ -560,8 +593,10 @@ function regionFor(
     if (cap - h.length - 1 >= MIN_REGION_CHARS) prefix = `${h}\n`
   }
   const avail = cap - prefix.length
-  const text = block.fence && block.text.length > avail ? ELIDED_FENCE : block.text
-  const out = prefix + clip(text, avail)
+  const excerpt = block.fence
+    ? clip(block.text.length > avail ? ELIDED_FENCE : block.text, avail)
+    : clipPassages(block.text, query, avail)
+  const out = prefix + excerpt
   // Compared against the WHOLE entry, not the frontmatter-stripped body. The
   // ranker weights `description:` at +3 (`relevance.ts`), so an entry can be
   // selected for terms that live only in its frontmatter, which this function
